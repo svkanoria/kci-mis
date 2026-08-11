@@ -243,3 +243,120 @@ export async function getContractOverlaps(
 
   return result;
 }
+
+export interface RecipientContractConsigneeInfo {
+  consigneeName: string;
+  consigneeCity: string;
+  consigneeRegion: string;
+  totalQty: number;
+  avgPrice: number;
+}
+
+export type RecipientContractsMap = Record<
+  string,
+  RecipientContractConsigneeInfo[]
+>;
+
+export async function getRecipientContractsWithConsignees(
+  recipientName: string,
+  filters?: Omit<CommonFilterParams, "period"> & { plant?: string },
+): Promise<RecipientContractsMap> {
+  const rawConditions = getRawCommonConditions(filters || {});
+  rawConditions.push(eq(salesInvoicesRawTable.recipientName, recipientName));
+
+  if (filters?.plant && filters.plant !== "all") {
+    rawConditions.push(
+      eq(salesInvoicesRawTable.plant, parseInt(filters.plant)),
+    );
+  }
+
+  const filteredRawSq = db
+    .select()
+    .from(salesInvoicesRawTable)
+    .where(and(...rawConditions, isNotNull(salesInvoicesRawTable.contractNo)))
+    .as("filtered_raw");
+
+  const isCategoryFilter = filters?.product?.startsWith("C:");
+  const qtyCol = isCategoryFilter
+    ? salesInvoicesDerivedTable.normQty
+    : filteredRawSq.qty;
+
+  const rows = await db
+    .select({
+      contractNo: sql<string>`${filteredRawSq.contractNo}::text`,
+      consigneeName: filteredRawSq.consigneeName,
+      consigneeCity: filteredRawSq.consigneeCity,
+      consigneeRegion: filteredRawSq.consigneeRegion,
+      qty: sql<number>`sum(${qtyCol})`.mapWith(Number),
+      amount: sql<number>`sum(${filteredRawSq.basicAmount})`.mapWith(Number),
+    })
+    .from(filteredRawSq)
+    .leftJoin(
+      salesInvoicesDerivedTable,
+      eq(filteredRawSq.id, salesInvoicesDerivedTable.rawId),
+    )
+    .where(and(...getDerivedCommonConditions(filters || {})))
+    .groupBy(
+      filteredRawSq.contractNo,
+      filteredRawSq.consigneeName,
+      filteredRawSq.consigneeCity,
+      filteredRawSq.consigneeRegion,
+    )
+    .orderBy(filteredRawSq.contractNo);
+
+  const contractsMap = new Map<
+    string,
+    Map<
+      string,
+      {
+        consigneeName: string;
+        consigneeCity: string;
+        consigneeRegion: string;
+        qty: number;
+        amount: number;
+      }
+    >
+  >();
+
+  for (const row of rows) {
+    let consigneesMap = contractsMap.get(row.contractNo);
+    if (!consigneesMap) {
+      consigneesMap = new Map();
+      contractsMap.set(row.contractNo, consigneesMap);
+    }
+
+    let cObj = consigneesMap.get(row.consigneeName);
+    if (!cObj) {
+      cObj = {
+        consigneeName: row.consigneeName,
+        consigneeCity: row.consigneeCity,
+        consigneeRegion: row.consigneeRegion,
+        qty: 0,
+        amount: 0,
+      };
+      consigneesMap.set(row.consigneeName, cObj);
+    }
+    cObj.qty += row.qty;
+    cObj.amount += row.amount;
+  }
+
+  const result: RecipientContractsMap = {};
+
+  for (const [contractNo, consigneesMap] of contractsMap.entries()) {
+    const consignees: RecipientContractConsigneeInfo[] = Array.from(
+      consigneesMap.values(),
+    )
+      .map((c) => ({
+        consigneeName: c.consigneeName,
+        consigneeCity: c.consigneeCity,
+        consigneeRegion: c.consigneeRegion,
+        totalQty: c.qty,
+        avgPrice: c.qty > 0 ? c.amount / c.qty : 0,
+      }))
+      .sort((a, b) => b.totalQty - a.totalQty);
+
+    result[contractNo] = consignees;
+  }
+
+  return result;
+}

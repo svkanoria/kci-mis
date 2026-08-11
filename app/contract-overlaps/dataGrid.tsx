@@ -1,6 +1,6 @@
 "use client";
 
-import React, { use, useState, useMemo } from "react";
+import React, { use, useState, useMemo, useEffect } from "react";
 import { ModuleRegistry, SortChangedEvent } from "ag-grid-community";
 import {
   AllEnterpriseModule,
@@ -12,7 +12,9 @@ import { AgGridReact } from "ag-grid-react";
 import {
   ContractOverlapSummary,
   OverlapGroupBy,
+  RecipientContractsMap,
 } from "@/lib/api/contract-overlaps";
+import { getRecipientContractsWithConsigneesAction } from "./actions";
 import { formatIndianNumber } from "@/lib/utils/format";
 import {
   Sheet,
@@ -55,11 +57,15 @@ function getContractDurationDays(
 interface DataGridProps {
   queryResult: Promise<ContractOverlapSummary[]>;
   groupBy?: OverlapGroupBy;
+  product?: string;
+  plant?: string;
 }
 
 export function DataGrid({
   queryResult,
   groupBy = "consignee",
+  product,
+  plant,
 }: DataGridProps) {
   const data = use(queryResult);
   const effectiveGroupBy = data[0]?.groupBy || groupBy;
@@ -73,6 +79,46 @@ export function DataGrid({
   );
   const [selectedSummary, setSelectedSummary] =
     useState<ContractOverlapSummary | null>(null);
+  const [isSheetFullyOpened, setIsSheetFullyOpened] = useState(false);
+  const [recipientContractsMap, setRecipientContractsMap] =
+    useState<RecipientContractsMap | null>(null);
+  const [loadingConsignees, setLoadingConsignees] = useState(false);
+
+  const handleSelectSummary = (summary: ContractOverlapSummary | null) => {
+    setIsSheetFullyOpened(false);
+    setSelectedSummary(summary);
+  };
+
+  useEffect(() => {
+    if (!selectedSummary || !isRecipient || !isSheetFullyOpened) {
+      setRecipientContractsMap(null);
+      return;
+    }
+
+    let isMounted = true;
+    setLoadingConsignees(true);
+
+    getRecipientContractsWithConsigneesAction(selectedSummary.entityName, {
+      product,
+      plant,
+    })
+      .then((map) => {
+        if (isMounted) {
+          setRecipientContractsMap(map);
+          setLoadingConsignees(false);
+        }
+      })
+      .catch((err) => {
+        console.error("Failed to load recipient consignees:", err);
+        if (isMounted) {
+          setLoadingConsignees(false);
+        }
+      });
+
+    return () => {
+      isMounted = false;
+    };
+  }, [selectedSummary, isRecipient, isSheetFullyOpened, product, plant]);
 
   // Filtered dataset based on search term & filter mode
   const filteredData = useMemo(() => {
@@ -222,7 +268,7 @@ export function DataGrid({
               className="h-7 px-2 text-xs font-medium mt-0.5"
               onClick={(e) => {
                 e.stopPropagation();
-                setSelectedSummary(params.data);
+                handleSelectSummary(params.data);
               }}
             >
               Analyse
@@ -303,7 +349,7 @@ export function DataGrid({
           onGridReady={onGridReady}
           onSortChanged={onSortChanged}
           onRowClicked={(params) =>
-            params.data && setSelectedSummary(params.data)
+            params.data && handleSelectSummary(params.data)
           }
         />
       </div>
@@ -312,9 +358,25 @@ export function DataGrid({
       {selectedSummary && (
         <Sheet
           open={!!selectedSummary}
-          onOpenChange={(open) => !open && setSelectedSummary(null)}
+          onOpenChange={(open) => !open && handleSelectSummary(null)}
         >
-          <SheetContent className="w-full sm:max-w-4xl h-full flex flex-col p-6 overflow-hidden">
+          <SheetContent
+            className="w-full sm:w-[896px] sm:max-w-4xl h-full flex flex-col p-6 overflow-hidden"
+            onAnimationEnd={(e) => {
+              if (
+                e.target === e.currentTarget &&
+                e.currentTarget.getAttribute("data-state") === "open"
+              ) {
+                setIsSheetFullyOpened(true);
+              }
+            }}
+            onOpenAutoFocus={() => {
+              const timer = setTimeout(() => {
+                setIsSheetFullyOpened(true);
+              }, 1000);
+              return () => clearTimeout(timer);
+            }}
+          >
             <SheetHeader className="pb-4 border-b shrink-0">
               <SheetTitle className="text-xl font-bold text-foreground">
                 {selectedSummary.entityName}
@@ -322,8 +384,7 @@ export function DataGrid({
               <SheetDescription className="flex flex-wrap items-center gap-4 text-xs text-muted-foreground mt-1">
                 <span className="flex items-center gap-1">
                   <MapPin className="w-3.5 h-3.5" />{" "}
-                  {selectedSummary.entityCity},{" "}
-                  {selectedSummary.entityRegion}
+                  {selectedSummary.entityCity}, {selectedSummary.entityRegion}
                 </span>
                 <span className="flex items-center gap-1">
                   <FileText className="w-3.5 h-3.5" />{" "}
@@ -467,6 +528,17 @@ export function DataGrid({
                                     MT
                                   </span>
                                 </div>
+                                {isRecipient && (
+                                  <ConsigneesForContract
+                                    contractNo={
+                                      instance.prevContract.contractNo
+                                    }
+                                    recipientContractsMap={
+                                      recipientContractsMap
+                                    }
+                                    loading={loadingConsignees}
+                                  />
+                                )}
                               </div>
 
                               {/* Subsequent Contract */}
@@ -540,6 +612,17 @@ export function DataGrid({
                                     MT
                                   </span>
                                 </div>
+                                {isRecipient && (
+                                  <ConsigneesForContract
+                                    contractNo={
+                                      instance.subsequentContract.contractNo
+                                    }
+                                    recipientContractsMap={
+                                      recipientContractsMap
+                                    }
+                                    loading={loadingConsignees}
+                                  />
+                                )}
                               </div>
                             </div>
                           </div>
@@ -749,6 +832,68 @@ function VisualTimeline({ summary }: { summary: ContractOverlapSummary }) {
             </div>
           );
         })}
+      </div>
+    </div>
+  );
+}
+
+function ConsigneesForContract({
+  contractNo,
+  recipientContractsMap,
+  loading,
+}: {
+  contractNo: string;
+  recipientContractsMap: RecipientContractsMap | null;
+  loading: boolean;
+}) {
+  if (loading) {
+    return (
+      <div className="mt-2 pt-2 border-t text-[11px] text-muted-foreground">
+        Loading consignees...
+      </div>
+    );
+  }
+
+  if (!recipientContractsMap) return null;
+
+  const consignees = recipientContractsMap[contractNo] || [];
+
+  if (consignees.length === 0) {
+    return (
+      <div className="mt-2 pt-2 border-t text-[11px] text-muted-foreground italic">
+        No consignees found
+      </div>
+    );
+  }
+
+  return (
+    <div className="mt-2 pt-2 border-t flex flex-col gap-1.5 text-[11px]">
+      <div className="font-semibold text-foreground/80 flex items-center justify-between">
+        <span>Invoiced Consignees ({consignees.length}):</span>
+      </div>
+      <div className="flex flex-col gap-1 max-h-24 overflow-y-auto pr-0.5">
+        {consignees.map((c, i) => (
+          <div
+            key={i}
+            className="flex items-start justify-between bg-background/80 px-2 py-1.5 rounded border text-[11px]"
+          >
+            <div
+              className="flex flex-col min-w-0 w-[240px] shrink pr-2"
+              title={`${c.consigneeName} (${c.consigneeCity}, ${c.consigneeRegion})`}
+            >
+              <span className="font-medium truncate">{c.consigneeName}</span>
+              <span className="text-[10px] text-muted-foreground truncate">
+                {c.consigneeCity}, {c.consigneeRegion}
+              </span>
+            </div>
+            <div className="font-mono shrink-0 text-right text-[10.5px]">
+              <span className="font-semibold">{c.totalQty.toFixed(0)} MT</span>{" "}
+              <span className="text-muted-foreground">
+                @ ₹{c.avgPrice.toFixed(0)}
+              </span>
+            </div>
+          </div>
+        ))}
       </div>
     </div>
   );

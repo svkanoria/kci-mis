@@ -53,6 +53,8 @@ export default async function Page({
         <DataGrid
           queryResult={dataPromise}
           groupBy={groupBy}
+          product={product}
+          plant={plant}
           key={`${from}-${to}-${product}-${plant}-${groupBy}`}
         />
       </Suspense>
