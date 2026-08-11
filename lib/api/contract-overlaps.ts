@@ -40,9 +40,15 @@ export interface ConsigneeOverlapSummary {
 }
 
 export async function getContractOverlaps(
-  filters: Omit<CommonFilterParams, "period">,
+  filters: Omit<CommonFilterParams, "period"> & { plant?: string },
 ): Promise<ConsigneeOverlapSummary[]> {
   const rawConditions = getRawCommonConditions(filters);
+
+  if (filters.plant && filters.plant !== "all") {
+    rawConditions.push(
+      eq(salesInvoicesRawTable.plant, parseInt(filters.plant)),
+    );
+  }
 
   const filteredRawSq = db
     .select()
