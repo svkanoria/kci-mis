@@ -69,7 +69,7 @@ export default async function Home() {
         <ReportCard
           href="/contract-overlaps"
           title="Contract Overlaps"
-          description="Analyze overlapping sales contracts for consignees."
+          description="Analyze overlapping sales contracts by consignee or recipient."
           icon={<ChartNoAxesGantt className="w-6 h-6" />}
           iconContainerClassName="bg-rose-500/10 text-rose-500 group-hover:bg-rose-500 group-hover:text-white"
         />

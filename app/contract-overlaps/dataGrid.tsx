@@ -9,7 +9,10 @@ import {
   GridApi,
 } from "ag-grid-enterprise";
 import { AgGridReact } from "ag-grid-react";
-import { ConsigneeOverlapSummary } from "@/lib/api/contract-overlaps";
+import {
+  ContractOverlapSummary,
+  OverlapGroupBy,
+} from "@/lib/api/contract-overlaps";
 import { formatIndianNumber } from "@/lib/utils/format";
 import {
   Sheet,
@@ -50,19 +53,26 @@ function getContractDurationDays(
 }
 
 interface DataGridProps {
-  queryResult: Promise<ConsigneeOverlapSummary[]>;
+  queryResult: Promise<ContractOverlapSummary[]>;
+  groupBy?: OverlapGroupBy;
 }
 
-export function DataGrid({ queryResult }: DataGridProps) {
+export function DataGrid({
+  queryResult,
+  groupBy = "consignee",
+}: DataGridProps) {
   const data = use(queryResult);
+  const effectiveGroupBy = data[0]?.groupBy || groupBy;
+  const isRecipient = effectiveGroupBy === "recipient";
+  const entityLabel = isRecipient ? "Recipient" : "Consignee";
 
   const [gridApi, setGridApi] = useState<GridApi | null>(null);
   const [searchTerm, setSearchTerm] = useState("");
   const [filterMode, setFilterMode] = useState<"all" | "overlaps" | "flagged">(
     "all",
   );
-  const [selectedConsignee, setSelectedConsignee] =
-    useState<ConsigneeOverlapSummary | null>(null);
+  const [selectedSummary, setSelectedSummary] =
+    useState<ContractOverlapSummary | null>(null);
 
   // Filtered dataset based on search term & filter mode
   const filteredData = useMemo(() => {
@@ -75,9 +85,9 @@ export function DataGrid({ queryResult }: DataGridProps) {
 
       const term = searchTerm.toLowerCase();
       return (
-        item.consigneeName.toLowerCase().includes(term) ||
-        item.consigneeCity.toLowerCase().includes(term) ||
-        item.consigneeRegion.toLowerCase().includes(term)
+        item.entityName.toLowerCase().includes(term) ||
+        item.entityCity.toLowerCase().includes(term) ||
+        item.entityRegion.toLowerCase().includes(term)
       );
     });
   }, [data, searchTerm, filterMode]);
@@ -122,14 +132,14 @@ export function DataGrid({ queryResult }: DataGridProps) {
     };
   }, []);
 
-  const colDefs = useMemo<ColDef<ConsigneeOverlapSummary>[]>(() => {
+  const colDefs = useMemo<ColDef<ContractOverlapSummary>[]>(() => {
     return [
       {
-        field: "consigneeName",
-        headerName: "Consignee Name",
+        field: "entityName",
+        headerName: `${entityLabel} Name`,
         width: 250,
         filter: "agTextColumnFilter",
-        tooltipField: "consigneeName",
+        tooltipField: "entityName",
       },
       {
         headerName: "Location",
@@ -137,7 +147,7 @@ export function DataGrid({ queryResult }: DataGridProps) {
         filter: "agTextColumnFilter",
         valueGetter: (params) => {
           if (!params.data) return "";
-          return `${params.data.consigneeCity}, ${params.data.consigneeRegion}`;
+          return `${params.data.entityCity}, ${params.data.entityRegion}`;
         },
         tooltipValueGetter: (params) => params.value,
       },
@@ -212,7 +222,7 @@ export function DataGrid({ queryResult }: DataGridProps) {
               className="h-7 px-2 text-xs font-medium mt-0.5"
               onClick={(e) => {
                 e.stopPropagation();
-                setSelectedConsignee(params.data);
+                setSelectedSummary(params.data);
               }}
             >
               Analyse
@@ -221,7 +231,7 @@ export function DataGrid({ queryResult }: DataGridProps) {
         },
       },
     ];
-  }, []);
+  }, [entityLabel]);
 
   return (
     <div className="grow min-h-0 flex flex-col gap-2">
@@ -229,7 +239,7 @@ export function DataGrid({ queryResult }: DataGridProps) {
       <div className="flex justify-between items-center gap-4">
         <div className="w-72">
           <Input
-            placeholder="Quick search..."
+            placeholder={`Quick search ${entityLabel.toLowerCase()}s...`}
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
           />
@@ -293,39 +303,39 @@ export function DataGrid({ queryResult }: DataGridProps) {
           onGridReady={onGridReady}
           onSortChanged={onSortChanged}
           onRowClicked={(params) =>
-            params.data && setSelectedConsignee(params.data)
+            params.data && setSelectedSummary(params.data)
           }
         />
       </div>
 
       {/* Consignee Detail Inspector Drawer */}
-      {selectedConsignee && (
+      {selectedSummary && (
         <Sheet
-          open={!!selectedConsignee}
-          onOpenChange={(open) => !open && setSelectedConsignee(null)}
+          open={!!selectedSummary}
+          onOpenChange={(open) => !open && setSelectedSummary(null)}
         >
           <SheetContent className="w-full sm:max-w-4xl h-full flex flex-col p-6 overflow-hidden">
             <SheetHeader className="pb-4 border-b shrink-0">
               <SheetTitle className="text-xl font-bold text-foreground">
-                {selectedConsignee.consigneeName}
+                {selectedSummary.entityName}
               </SheetTitle>
               <SheetDescription className="flex flex-wrap items-center gap-4 text-xs text-muted-foreground mt-1">
                 <span className="flex items-center gap-1">
                   <MapPin className="w-3.5 h-3.5" />{" "}
-                  {selectedConsignee.consigneeCity},{" "}
-                  {selectedConsignee.consigneeRegion}
+                  {selectedSummary.entityCity},{" "}
+                  {selectedSummary.entityRegion}
                 </span>
                 <span className="flex items-center gap-1">
                   <FileText className="w-3.5 h-3.5" />{" "}
-                  {selectedConsignee.totalContracts} Total Contracts
+                  {selectedSummary.totalContracts} Total Contracts
                 </span>
                 <span className="flex items-center gap-1 font-semibold text-rose-600">
                   <AlertTriangle className="w-3.5 h-3.5" />{" "}
-                  {selectedConsignee.lowerPriceOverlapCount} Flagged Overlaps
+                  {selectedSummary.lowerPriceOverlapCount} Flagged Overlaps
                 </span>
                 <span className="flex items-center gap-1 font-medium text-amber-700">
                   <ChartNoAxesGantt className="w-3.5 h-3.5" />{" "}
-                  {selectedConsignee.overlapCount} Total Overlaps
+                  {selectedSummary.overlapCount} Total Overlaps
                 </span>
               </SheetDescription>
             </SheetHeader>
@@ -341,7 +351,7 @@ export function DataGrid({ queryResult }: DataGridProps) {
                     className="data-[state=active]:border-b-2 data-[state=active]:border-primary data-[state=active]:bg-transparent rounded-none px-1 pb-2 pt-1 font-medium text-sm"
                   >
                     Overlapping Instances (
-                    {selectedConsignee.overlappingInstances.length})
+                    {selectedSummary.overlappingInstances.length})
                   </TabsTrigger>
                   <TabsTrigger
                     value="timeline"
@@ -353,7 +363,7 @@ export function DataGrid({ queryResult }: DataGridProps) {
                     value="allContracts"
                     className="data-[state=active]:border-b-2 data-[state=active]:border-primary data-[state=active]:bg-transparent rounded-none px-1 pb-2 pt-1 font-medium text-sm"
                   >
-                    All Contracts ({selectedConsignee.allContracts.length})
+                    All Contracts ({selectedSummary.allContracts.length})
                   </TabsTrigger>
                 </TabsList>
 
@@ -362,14 +372,14 @@ export function DataGrid({ queryResult }: DataGridProps) {
                   value="overlaps"
                   className="mt-4 flex-1 overflow-y-auto min-h-0 pr-1 space-y-4"
                 >
-                  {selectedConsignee.overlappingInstances.length === 0 ? (
+                  {selectedSummary.overlappingInstances.length === 0 ? (
                     <div className="p-8 text-center text-muted-foreground text-sm border rounded-lg">
-                      No overlapping contract instances detected for this
-                      consignee.
+                      No overlapping contract instances detected for this{" "}
+                      {entityLabel.toLowerCase()}.
                     </div>
                   ) : (
                     <div className="space-y-4">
-                      {selectedConsignee.overlappingInstances.map(
+                      {selectedSummary.overlappingInstances.map(
                         (instance, idx) => (
                           <div
                             key={idx}
@@ -544,7 +554,7 @@ export function DataGrid({ queryResult }: DataGridProps) {
                   value="timeline"
                   className="mt-4 flex-1 flex flex-col min-h-0"
                 >
-                  <VisualTimeline consignee={selectedConsignee} />
+                  <VisualTimeline summary={selectedSummary} />
                 </TabsContent>
 
                 {/* Tab 3: All Contracts */}
@@ -570,7 +580,7 @@ export function DataGrid({ queryResult }: DataGridProps) {
                         </tr>
                       </thead>
                       <tbody className="divide-y">
-                        {selectedConsignee.allContracts.map((c) => (
+                        {selectedSummary.allContracts.map((c) => (
                           <tr key={c.contractNo} className="hover:bg-muted/30">
                             <td className="py-2.5 px-3 font-mono font-medium text-foreground">
                               #{c.contractNo}
@@ -612,8 +622,8 @@ export function DataGrid({ queryResult }: DataGridProps) {
 }
 
 // Visual Timeline component to illustrate contract durations and overlaps
-function VisualTimeline({ consignee }: { consignee: ConsigneeOverlapSummary }) {
-  const contracts = consignee.allContracts;
+function VisualTimeline({ summary }: { summary: ContractOverlapSummary }) {
+  const contracts = summary.allContracts;
 
   if (contracts.length === 0) return null;
 
@@ -630,7 +640,7 @@ function VisualTimeline({ consignee }: { consignee: ConsigneeOverlapSummary }) {
   const suspiciousContractNos = new Set<string>();
   const overlapContractNos = new Set<string>();
 
-  consignee.overlappingInstances.forEach((inst) => {
+  summary.overlappingInstances.forEach((inst) => {
     if (inst.isLowerPrice) {
       suspiciousContractNos.add(inst.prevContract.contractNo);
       suspiciousContractNos.add(inst.subsequentContract.contractNo);

@@ -27,10 +27,13 @@ export interface OverlapInstance {
   priceDiffPct: number; // Percentage discount
 }
 
-export interface ConsigneeOverlapSummary {
-  consigneeName: string;
-  consigneeCity: string;
-  consigneeRegion: string;
+export type OverlapGroupBy = "consignee" | "recipient";
+
+export interface ContractOverlapSummary {
+  groupBy: OverlapGroupBy;
+  entityName: string;
+  entityCity: string;
+  entityRegion: string;
   totalContracts: number;
   overlapCount: number;
   lowerPriceOverlapCount: number; // Count of overlaps where subsequent contract has lower price
@@ -40,8 +43,12 @@ export interface ConsigneeOverlapSummary {
 }
 
 export async function getContractOverlaps(
-  filters: Omit<CommonFilterParams, "period"> & { plant?: string },
-): Promise<ConsigneeOverlapSummary[]> {
+  filters: Omit<CommonFilterParams, "period"> & {
+    plant?: string;
+    groupBy?: OverlapGroupBy;
+  },
+): Promise<ContractOverlapSummary[]> {
+  const groupByMode = filters.groupBy || "consignee";
   const rawConditions = getRawCommonConditions(filters);
 
   if (filters.plant && filters.plant !== "all") {
@@ -61,11 +68,24 @@ export async function getContractOverlaps(
     ? salesInvoicesDerivedTable.normQty
     : filteredRawSq.qty;
 
+  const nameCol =
+    groupByMode === "recipient"
+      ? filteredRawSq.recipientName
+      : filteredRawSq.consigneeName;
+  const cityCol =
+    groupByMode === "recipient"
+      ? filteredRawSq.recipientCity
+      : filteredRawSq.consigneeCity;
+  const regionCol =
+    groupByMode === "recipient"
+      ? filteredRawSq.placeOfSupply
+      : filteredRawSq.consigneeRegion;
+
   const rows = await db
     .select({
-      consigneeName: filteredRawSq.consigneeName,
-      consigneeCity: filteredRawSq.consigneeCity,
-      consigneeRegion: filteredRawSq.consigneeRegion,
+      entityName: nameCol,
+      entityCity: cityCol,
+      entityRegion: regionCol,
       contractNo: sql<string>`${filteredRawSq.contractNo}::text`,
       contractDate: filteredRawSq.contractDate,
       invDate: filteredRawSq.invDate,
@@ -80,25 +100,21 @@ export async function getContractOverlaps(
     )
     .where(and(...getDerivedCommonConditions(filters)))
     .groupBy(
-      filteredRawSq.consigneeName,
-      filteredRawSq.consigneeCity,
-      filteredRawSq.consigneeRegion,
+      nameCol,
+      cityCol,
+      regionCol,
       filteredRawSq.contractNo,
       filteredRawSq.contractDate,
       filteredRawSq.invDate,
     )
-    .orderBy(
-      filteredRawSq.consigneeName,
-      filteredRawSq.contractNo,
-      filteredRawSq.invDate,
-    );
+    .orderBy(nameCol, filteredRawSq.contractNo, filteredRawSq.invDate);
 
-  const consigneeMap = new Map<
+  const entityMap = new Map<
     string,
     {
-      consigneeName: string;
-      consigneeCity: string;
-      consigneeRegion: string;
+      entityName: string;
+      entityCity: string;
+      entityRegion: string;
       contractsMap: Map<
         string,
         {
@@ -115,15 +131,15 @@ export async function getContractOverlaps(
   >();
 
   for (const row of rows) {
-    let cObj = consigneeMap.get(row.consigneeName);
+    let cObj = entityMap.get(row.entityName);
     if (!cObj) {
       cObj = {
-        consigneeName: row.consigneeName,
-        consigneeCity: row.consigneeCity,
-        consigneeRegion: row.consigneeRegion,
+        entityName: row.entityName,
+        entityCity: row.entityCity,
+        entityRegion: row.entityRegion,
         contractsMap: new Map(),
       };
-      consigneeMap.set(row.consigneeName, cObj);
+      entityMap.set(row.entityName, cObj);
     }
 
     let contract = cObj.contractsMap.get(row.contractNo);
@@ -148,9 +164,9 @@ export async function getContractOverlaps(
     contract.invoiceCount += Number(row.invoiceCount);
   }
 
-  const result: ConsigneeOverlapSummary[] = [];
+  const result: ContractOverlapSummary[] = [];
 
-  for (const cObj of consigneeMap.values()) {
+  for (const cObj of entityMap.values()) {
     const rawContracts = Array.from(cObj.contractsMap.values());
     const contractsList: OverlapContractInfo[] = rawContracts
       .map((c) => ({
@@ -204,9 +220,10 @@ export async function getContractOverlaps(
     const totalQty = contractsList.reduce((sum, c) => sum + c.totalQty, 0);
 
     result.push({
-      consigneeName: cObj.consigneeName,
-      consigneeCity: cObj.consigneeCity,
-      consigneeRegion: cObj.consigneeRegion,
+      groupBy: groupByMode,
+      entityName: cObj.entityName,
+      entityCity: cObj.entityCity,
+      entityRegion: cObj.entityRegion,
       totalContracts: contractsList.length,
       overlapCount: overlappingInstances.length,
       lowerPriceOverlapCount,
@@ -216,7 +233,7 @@ export async function getContractOverlaps(
     });
   }
 
-  // Sort consignees in descending order of lowerPriceOverlapCount, then overlapCount, then totalContracts
+  // Sort in descending order of lowerPriceOverlapCount, then overlapCount, then totalContracts
   result.sort(
     (a, b) =>
       b.lowerPriceOverlapCount - a.lowerPriceOverlapCount ||

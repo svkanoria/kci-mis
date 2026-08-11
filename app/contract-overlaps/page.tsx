@@ -20,11 +20,15 @@ export default async function Page({
       ? resolvedSearchParams.plant
       : "all";
 
+  const groupBy =
+    resolvedSearchParams.groupBy === "recipient" ? "recipient" : "consignee";
+
   const dataPromise = getContractOverlaps({
     from,
     to,
     product,
     plant,
+    groupBy,
   });
 
   return (
@@ -35,8 +39,9 @@ export default async function Page({
         initialTo={to}
         initialProduct={product}
         initialPlant={plant}
+        initialGroupBy={groupBy}
         hidePeriod
-        key={`${from}-${to}-${product}-${plant}`}
+        key={`${from}-${to}-${product}-${plant}-${groupBy}`}
       />
       <Suspense
         fallback={
@@ -47,7 +52,8 @@ export default async function Page({
       >
         <DataGrid
           queryResult={dataPromise}
-          key={`${from}-${to}-${product}-${plant}`}
+          groupBy={groupBy}
+          key={`${from}-${to}-${product}-${plant}-${groupBy}`}
         />
       </Suspense>
     </div>
