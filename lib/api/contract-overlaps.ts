@@ -7,6 +7,11 @@ import {
   getDerivedCommonConditions,
 } from "./utils";
 
+export interface DailyInvoice {
+  date: string;
+  qty: number;
+}
+
 export interface OverlapContractInfo {
   contractNo: string;
   contractDate: string | null;
@@ -16,6 +21,7 @@ export interface OverlapContractInfo {
   totalAmount: number;
   avgPrice: number; // Unit price (₹/MT)
   invoiceCount: number;
+  dailyInvoices: DailyInvoice[];
 }
 
 export interface OverlapInstance {
@@ -81,17 +87,21 @@ export async function getContractOverlaps(
       ? filteredRawSq.placeOfSupply
       : filteredRawSq.consigneeRegion;
 
-  const rows = await db
+  const dailyInvSq = db
     .select({
       entityName: nameCol,
       entityCity: cityCol,
       entityRegion: regionCol,
-      contractNo: sql<string>`${filteredRawSq.contractNo}::text`,
+      contractNo: sql<string>`${filteredRawSq.contractNo}::text`.as(
+        "contract_no",
+      ),
       contractDate: filteredRawSq.contractDate,
       invDate: filteredRawSq.invDate,
-      qty: sql<number>`sum(${qtyCol})`.mapWith(Number),
-      amount: sql<number>`sum(${filteredRawSq.basicAmount})`.mapWith(Number),
-      invoiceCount: sql<number>`count(*)`,
+      qty: sql<number>`sum(${qtyCol})`.mapWith(Number).as("qty"),
+      amount: sql<number>`sum(${filteredRawSq.basicAmount})`
+        .mapWith(Number)
+        .as("amount"),
+      invoiceCount: sql<number>`count(*)`.mapWith(Number).as("invoice_count"),
     })
     .from(filteredRawSq)
     .leftJoin(
@@ -107,7 +117,35 @@ export async function getContractOverlaps(
       filteredRawSq.contractDate,
       filteredRawSq.invDate,
     )
-    .orderBy(nameCol, filteredRawSq.contractNo, filteredRawSq.invDate);
+    .as("daily_inv_sq");
+
+  const rows = await db
+    .select({
+      entityName: dailyInvSq.entityName,
+      entityCity: dailyInvSq.entityCity,
+      entityRegion: dailyInvSq.entityRegion,
+      contractNo: dailyInvSq.contractNo,
+      contractDate: dailyInvSq.contractDate,
+      startDate: sql<string>`min(${dailyInvSq.invDate})`,
+      completionDate: sql<string>`max(${dailyInvSq.invDate})`,
+      totalQty: sql<number>`sum(${dailyInvSq.qty})`.mapWith(Number),
+      totalAmount: sql<number>`sum(${dailyInvSq.amount})`.mapWith(Number),
+      invoiceCount: sql<number>`sum(${dailyInvSq.invoiceCount})`.mapWith(
+        Number,
+      ),
+      dailyInvoices: sql<
+        Array<{ date: string; qty: number }>
+      >`json_agg(json_build_object('date', ${dailyInvSq.invDate}, 'qty', ${dailyInvSq.qty}) ORDER BY ${dailyInvSq.invDate} ASC)`,
+    })
+    .from(dailyInvSq)
+    .groupBy(
+      dailyInvSq.entityName,
+      dailyInvSq.entityCity,
+      dailyInvSq.entityRegion,
+      dailyInvSq.contractNo,
+      dailyInvSq.contractDate,
+    )
+    .orderBy(dailyInvSq.entityName, dailyInvSq.contractNo);
 
   const entityMap = new Map<
     string,
@@ -115,18 +153,7 @@ export async function getContractOverlaps(
       entityName: string;
       entityCity: string;
       entityRegion: string;
-      contractsMap: Map<
-        string,
-        {
-          contractNo: string;
-          contractDate: string | null;
-          startDate: string;
-          completionDate: string;
-          totalQty: number;
-          totalAmount: number;
-          invoiceCount: number;
-        }
-      >;
+      contractsMap: Map<string, OverlapContractInfo>;
     }
   >();
 
@@ -142,26 +169,31 @@ export async function getContractOverlaps(
       entityMap.set(row.entityName, cObj);
     }
 
-    let contract = cObj.contractsMap.get(row.contractNo);
-    if (!contract) {
-      contract = {
-        contractNo: row.contractNo,
-        contractDate: row.contractDate,
-        startDate: row.invDate,
-        completionDate: row.invDate,
-        totalQty: 0,
-        totalAmount: 0,
-        invoiceCount: 0,
-      };
-      cObj.contractsMap.set(row.contractNo, contract);
-    }
+    const rawDaily =
+      typeof row.dailyInvoices === "string"
+        ? JSON.parse(row.dailyInvoices)
+        : row.dailyInvoices || [];
 
-    if (row.invDate < contract.startDate) contract.startDate = row.invDate;
-    if (row.invDate > contract.completionDate)
-      contract.completionDate = row.invDate;
-    contract.totalQty += row.qty;
-    contract.totalAmount += row.amount;
-    contract.invoiceCount += Number(row.invoiceCount);
+    const dailyInvoices: DailyInvoice[] = Array.isArray(rawDaily)
+      ? rawDaily.map((d: any) => ({
+          date: String(d.date),
+          qty: Number(d.qty),
+        }))
+      : [];
+
+    const contract: OverlapContractInfo = {
+      contractNo: row.contractNo,
+      contractDate: row.contractDate,
+      startDate: row.startDate,
+      completionDate: row.completionDate,
+      totalQty: row.totalQty,
+      totalAmount: row.totalAmount,
+      avgPrice: row.totalQty > 0 ? row.totalAmount / row.totalQty : 0,
+      invoiceCount: Number(row.invoiceCount),
+      dailyInvoices,
+    };
+
+    cObj.contractsMap.set(row.contractNo, contract);
   }
 
   const result: ContractOverlapSummary[] = [];

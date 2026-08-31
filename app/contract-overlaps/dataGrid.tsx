@@ -13,6 +13,7 @@ import {
   ContractOverlapSummary,
   OverlapGroupBy,
   RecipientContractsMap,
+  OverlapInstance,
 } from "@/lib/api/contract-overlaps";
 import { getRecipientContractsWithConsigneesAction } from "./actions";
 import { formatIndianNumber } from "@/lib/utils/format";
@@ -32,7 +33,7 @@ import {
   ChartNoAxesGantt,
   MapPin,
 } from "lucide-react";
-import { differenceInDays, parseISO, isValid } from "date-fns";
+import { addDays, format, differenceInDays, parseISO, isValid } from "date-fns";
 
 // Register License Key with LicenseManager
 LicenseManager.setLicenseKey(process.env.NEXT_PUBLIC_AG_GRID_LICENSE || "");
@@ -80,14 +81,58 @@ export function DataGrid({
   const [selectedSummary, setSelectedSummary] =
     useState<ContractOverlapSummary | null>(null);
   const [isSheetFullyOpened, setIsSheetFullyOpened] = useState(false);
+  const PAGE_SIZE = 50;
+  const [currentPage, setCurrentPage] = useState(1);
+
   const [recipientContractsMap, setRecipientContractsMap] =
     useState<RecipientContractsMap | null>(null);
   const [loadingConsignees, setLoadingConsignees] = useState(false);
+  const [instanceSortOrder, setInstanceSortOrder] = useState<
+    "dateAsc" | "dateDesc" | "overlapDaysDesc"
+  >("dateAsc");
 
   const handleSelectSummary = (summary: ContractOverlapSummary | null) => {
     setIsSheetFullyOpened(false);
     setSelectedSummary(summary);
   };
+
+  const sortedInstances = useMemo(() => {
+    if (!selectedSummary) return [];
+    const instances = [...selectedSummary.overlappingInstances];
+    switch (instanceSortOrder) {
+      case "dateAsc":
+        return instances.sort(
+          (a, b) =>
+            a.prevContract.startDate.localeCompare(b.prevContract.startDate) ||
+            a.subsequentContract.startDate.localeCompare(
+              b.subsequentContract.startDate,
+            ),
+        );
+      case "dateDesc":
+        return instances.sort(
+          (a, b) =>
+            b.prevContract.startDate.localeCompare(a.prevContract.startDate) ||
+            b.subsequentContract.startDate.localeCompare(
+              a.subsequentContract.startDate,
+            ),
+        );
+      case "overlapDaysDesc":
+        return instances.sort((a, b) => b.overlapDays - a.overlapDays);
+      default:
+        return instances;
+    }
+  }, [selectedSummary, instanceSortOrder]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [selectedSummary, instanceSortOrder]);
+
+  const totalPages = Math.max(1, Math.ceil(sortedInstances.length / PAGE_SIZE));
+
+  const paginatedInstances = useMemo(() => {
+    const startIdx = (currentPage - 1) * PAGE_SIZE;
+    return sortedInstances.slice(startIdx, startIdx + PAGE_SIZE);
+  }, [sortedInstances, currentPage]);
 
   useEffect(() => {
     if (!selectedSummary || !isRecipient || !isSheetFullyOpened) {
@@ -431,7 +476,7 @@ export function DataGrid({
                 {/* Tab 1: Overlapping Instances */}
                 <TabsContent
                   value="overlaps"
-                  className="mt-4 flex-1 overflow-y-auto min-h-0 pr-1 space-y-4"
+                  className="mt-4 flex-1 flex flex-col min-h-0 gap-3"
                 >
                   {selectedSummary.overlappingInstances.length === 0 ? (
                     <div className="p-8 text-center text-muted-foreground text-sm border rounded-lg">
@@ -439,194 +484,317 @@ export function DataGrid({
                       {entityLabel.toLowerCase()}.
                     </div>
                   ) : (
-                    <div className="space-y-4">
-                      {selectedSummary.overlappingInstances.map(
-                        (instance, idx) => (
-                          <div
-                            key={idx}
-                            className={`p-4 rounded-lg border shadow-xs flex flex-col gap-3 transition-colors ${
-                              instance.isLowerPrice
-                                ? "bg-rose-50/50 dark:bg-rose-950/20 border-rose-300 dark:border-rose-800"
-                                : "bg-card hover:border-amber-300"
-                            }`}
-                          >
-                            <div className="flex items-center justify-between border-b pb-2 flex-wrap gap-2">
-                              <span className="text-xs font-semibold flex items-center gap-1.5">
-                                {instance.isLowerPrice ? (
-                                  <span className="inline-flex items-center gap-1 text-rose-700 font-bold bg-rose-100 dark:bg-rose-900/40 px-2 py-0.5 rounded border border-rose-300">
-                                    <AlertTriangle className="w-3.5 h-3.5" />
-                                    Overlap #{idx + 1}: Lower Price Contract (-₹
-                                    {instance.priceDiff.toFixed(0)}/MT, -
-                                    {instance.priceDiffPct.toFixed(1)}%)
-                                  </span>
-                                ) : (
-                                  <span className="text-amber-700 font-semibold flex items-center gap-1">
-                                    <ChartNoAxesGantt className="w-3.5 h-3.5" />
-                                    Overlap #{idx + 1}
-                                  </span>
-                                )}
-                              </span>
-                              <span className="text-xs font-medium text-muted-foreground">
-                                {instance.overlapDays} days overlap
-                              </span>
-                            </div>
-
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-                              {/* Previous Contract */}
-                              <div className="p-3 rounded bg-amber-500/5 border border-amber-500/20 flex flex-col gap-1.5">
-                                <div className="font-semibold text-amber-800 flex justify-between">
-                                  <span>
-                                    Previous Contract #
-                                    {instance.prevContract.contractNo}
-                                  </span>
-                                  <span>
-                                    {instance.prevContract.invoiceCount}{" "}
-                                    invoices
-                                  </span>
-                                </div>
-                                <div className="flex justify-between text-muted-foreground">
-                                  <span>Contract Date:</span>
-                                  <span>
-                                    {instance.prevContract.contractDate ||
-                                      "N/A"}
-                                  </span>
-                                </div>
-                                <div className="flex justify-between font-medium">
-                                  <span>Start Date (1st inv):</span>
-                                  <span>{instance.prevContract.startDate}</span>
-                                </div>
-                                <div className="flex justify-between font-medium text-rose-700">
-                                  <span>Completion Date (last inv):</span>
-                                  <span>
-                                    {instance.prevContract.completionDate}
-                                  </span>
-                                </div>
-                                <div className="flex justify-between text-muted-foreground">
-                                  <span>Contract duration:</span>
-                                  <span>
-                                    {getContractDurationDays(
-                                      instance.prevContract.contractDate,
-                                      instance.prevContract.completionDate,
-                                    )}
-                                  </span>
-                                </div>
-                                <div className="flex justify-between font-bold text-foreground pt-1.5 border-t">
-                                  <span>Unit Price (Basic Rate):</span>
-                                  <span className="font-mono text-amber-900 dark:text-amber-300">
-                                    ₹
-                                    {instance.prevContract.avgPrice.toLocaleString(
-                                      undefined,
-                                      { maximumFractionDigits: 0 },
-                                    )}{" "}
-                                    / MT
-                                  </span>
-                                </div>
-                                <div className="flex justify-between text-muted-foreground text-[11px]">
-                                  <span>Total Qty:</span>
-                                  <span className="font-mono">
-                                    {instance.prevContract.totalQty.toFixed(0)}{" "}
-                                    MT
-                                  </span>
-                                </div>
-                                {isRecipient && (
-                                  <ConsigneesForContract
-                                    contractNo={
-                                      instance.prevContract.contractNo
-                                    }
-                                    recipientContractsMap={
-                                      recipientContractsMap
-                                    }
-                                    loading={loadingConsignees}
-                                  />
-                                )}
-                              </div>
-
-                              {/* Subsequent Contract */}
-                              <div
-                                className={`p-3 rounded border flex flex-col gap-1.5 ${
-                                  instance.isLowerPrice
-                                    ? "bg-rose-500/10 border-rose-500/30"
-                                    : "bg-blue-500/5 border-blue-500/20"
-                                }`}
-                              >
-                                <div
-                                  className={`font-semibold flex justify-between ${instance.isLowerPrice ? "text-rose-800" : "text-blue-800"}`}
-                                >
-                                  <span>
-                                    Subsequent Contract #
-                                    {instance.subsequentContract.contractNo}
-                                  </span>
-                                  <span>
-                                    {instance.subsequentContract.invoiceCount}{" "}
-                                    invoices
-                                  </span>
-                                </div>
-                                <div className="flex justify-between text-muted-foreground">
-                                  <span>Contract Date:</span>
-                                  <span>
-                                    {instance.subsequentContract.contractDate ||
-                                      "N/A"}
-                                  </span>
-                                </div>
-                                <div className="flex justify-between font-medium text-emerald-700">
-                                  <span>Start Date (1st inv):</span>
-                                  <span>
-                                    {instance.subsequentContract.startDate}
-                                  </span>
-                                </div>
-                                <div className="flex justify-between font-medium">
-                                  <span>Completion Date (last inv):</span>
-                                  <span>
-                                    {instance.subsequentContract.completionDate}
-                                  </span>
-                                </div>
-                                <div className="flex justify-between text-muted-foreground">
-                                  <span>Contract duration:</span>
-                                  <span>
-                                    {getContractDurationDays(
-                                      instance.subsequentContract.contractDate,
-                                      instance.subsequentContract
-                                        .completionDate,
-                                    )}
-                                  </span>
-                                </div>
-                                <div className="flex justify-between font-bold text-foreground pt-1.5 border-t">
-                                  <span>Unit Price (Basic Rate):</span>
-                                  <span
-                                    className={`font-mono ${instance.isLowerPrice ? "text-rose-700 font-extrabold" : "text-blue-900"}`}
-                                  >
-                                    ₹
-                                    {instance.subsequentContract.avgPrice.toLocaleString(
-                                      undefined,
-                                      { maximumFractionDigits: 0 },
-                                    )}{" "}
-                                    / MT
-                                  </span>
-                                </div>
-                                <div className="flex justify-between text-muted-foreground text-[11px]">
-                                  <span>Total Qty:</span>
-                                  <span className="font-mono">
-                                    {instance.subsequentContract.totalQty.toFixed(
-                                      0,
-                                    )}{" "}
-                                    MT
-                                  </span>
-                                </div>
-                                {isRecipient && (
-                                  <ConsigneesForContract
-                                    contractNo={
-                                      instance.subsequentContract.contractNo
-                                    }
-                                    recipientContractsMap={
-                                      recipientContractsMap
-                                    }
-                                    loading={loadingConsignees}
-                                  />
-                                )}
-                              </div>
-                            </div>
+                    <div className="w-full flex-1 flex flex-col min-h-0 gap-3">
+                      <div className="shrink-0 flex items-center justify-between px-1 flex-wrap gap-2 pb-2 border-b">
+                        <span className="text-xs text-muted-foreground font-medium">
+                          Showing{" "}
+                          {sortedInstances.length === 0
+                            ? "0"
+                            : `${(currentPage - 1) * PAGE_SIZE + 1} - ${Math.min(
+                                currentPage * PAGE_SIZE,
+                                sortedInstances.length,
+                              )}`}{" "}
+                          of {sortedInstances.length} instances
+                        </span>
+                        <div className="flex items-center gap-3 text-xs">
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-muted-foreground font-medium">
+                              Sort by:
+                            </span>
+                            <select
+                              value={instanceSortOrder}
+                              onChange={(e) =>
+                                setInstanceSortOrder(
+                                  e.target.value as
+                                    | "dateAsc"
+                                    | "dateDesc"
+                                    | "overlapDaysDesc",
+                                )
+                              }
+                              className="h-7 px-2 text-xs rounded-md border bg-background font-medium focus:outline-none cursor-pointer"
+                            >
+                              <option value="dateAsc">Date (Ascending)</option>
+                              <option value="dateDesc">
+                                Date (Descending)
+                              </option>
+                              <option value="overlapDaysDesc">
+                                Overlap Days (Descending)
+                              </option>
+                            </select>
                           </div>
-                        ),
+
+                          {totalPages > 1 && (
+                            <div className="flex items-center gap-1.5">
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                className="h-7 px-2 text-xs"
+                                disabled={currentPage <= 1}
+                                onClick={() =>
+                                  setCurrentPage((p) => Math.max(1, p - 1))
+                                }
+                              >
+                                Previous
+                              </Button>
+                              <span className="text-xs font-medium text-muted-foreground">
+                                {currentPage} / {totalPages}
+                              </span>
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                className="h-7 px-2 text-xs"
+                                disabled={currentPage >= totalPages}
+                                onClick={() =>
+                                  setCurrentPage((p) =>
+                                    Math.min(totalPages, p + 1),
+                                  )
+                                }
+                              >
+                                Next
+                              </Button>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Scrollable Instances List */}
+                      <div className="flex-1 overflow-y-auto min-h-0 pr-1 space-y-4">
+                        {paginatedInstances.map((instance, idx) => {
+                          const globalIdx = (currentPage - 1) * PAGE_SIZE + idx;
+                          return (
+                            <div
+                              key={globalIdx}
+                              className={`p-4 rounded-lg border shadow-xs flex flex-col gap-3 transition-colors ${
+                                instance.isLowerPrice
+                                  ? "bg-rose-50/50 dark:bg-rose-950/20 border-rose-300 dark:border-rose-800"
+                                  : "bg-card hover:border-amber-300"
+                              }`}
+                            >
+                              <div className="flex items-center justify-between border-b pb-2 flex-wrap gap-2">
+                                <span className="text-xs font-semibold flex items-center gap-1.5">
+                                  {instance.isLowerPrice ? (
+                                    <span className="inline-flex items-center gap-1 text-rose-700 font-bold bg-rose-100 dark:bg-rose-900/40 px-2 py-0.5 rounded border border-rose-300">
+                                      <AlertTriangle className="w-3.5 h-3.5" />
+                                      Overlap #{globalIdx + 1}: Lower Price
+                                      Contract (-₹
+                                      {instance.priceDiff.toFixed(0)}/MT, -
+                                      {instance.priceDiffPct.toFixed(1)}%)
+                                    </span>
+                                  ) : (
+                                    <span className="text-amber-700 font-semibold flex items-center gap-1">
+                                      <ChartNoAxesGantt className="w-3.5 h-3.5" />
+                                      Overlap #{globalIdx + 1}
+                                    </span>
+                                  )}
+                                </span>
+                                <span className="text-xs font-medium text-muted-foreground">
+                                  {instance.overlapDays} days overlap
+                                </span>
+                              </div>
+
+                              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+                                {/* Previous Contract */}
+                                <div className="p-3 rounded bg-amber-500/5 border border-amber-500/20 flex flex-col gap-1.5">
+                                  <div className="font-semibold text-amber-800 flex justify-between">
+                                    <span>
+                                      Previous Contract #
+                                      {instance.prevContract.contractNo}
+                                    </span>
+                                    <span>
+                                      {instance.prevContract.invoiceCount}{" "}
+                                      invoices
+                                    </span>
+                                  </div>
+                                  <div className="flex justify-between text-muted-foreground">
+                                    <span>Contract Date:</span>
+                                    <span>
+                                      {instance.prevContract.contractDate ||
+                                        "N/A"}
+                                    </span>
+                                  </div>
+                                  <div className="flex justify-between font-medium">
+                                    <span>Start Date (1st inv):</span>
+                                    <span>
+                                      {instance.prevContract.startDate}
+                                    </span>
+                                  </div>
+                                  <div className="flex justify-between font-medium text-rose-700">
+                                    <span>Completion Date (last inv):</span>
+                                    <span>
+                                      {instance.prevContract.completionDate}
+                                    </span>
+                                  </div>
+                                  <div className="flex justify-between text-muted-foreground">
+                                    <span>Contract duration:</span>
+                                    <span>
+                                      {getContractDurationDays(
+                                        instance.prevContract.contractDate,
+                                        instance.prevContract.completionDate,
+                                      )}
+                                    </span>
+                                  </div>
+                                  <div className="flex justify-between font-bold text-foreground pt-1.5 border-t">
+                                    <span>Unit Price (Basic Rate):</span>
+                                    <span className="font-mono text-amber-900 dark:text-amber-300">
+                                      ₹
+                                      {instance.prevContract.avgPrice.toLocaleString(
+                                        undefined,
+                                        { maximumFractionDigits: 0 },
+                                      )}{" "}
+                                      / MT
+                                    </span>
+                                  </div>
+                                  <div className="flex justify-between text-muted-foreground text-[11px]">
+                                    <span>Total Qty:</span>
+                                    <span className="font-mono">
+                                      {instance.prevContract.totalQty.toFixed(
+                                        0,
+                                      )}{" "}
+                                      MT
+                                    </span>
+                                  </div>
+                                  {isRecipient && (
+                                    <ConsigneesForContract
+                                      contractNo={
+                                        instance.prevContract.contractNo
+                                      }
+                                      recipientContractsMap={
+                                        recipientContractsMap
+                                      }
+                                      loading={loadingConsignees}
+                                    />
+                                  )}
+                                </div>
+
+                                {/* Subsequent Contract */}
+                                <div
+                                  className={`p-3 rounded border flex flex-col gap-1.5 ${
+                                    instance.isLowerPrice
+                                      ? "bg-rose-500/10 border-rose-500/30"
+                                      : "bg-blue-500/5 border-blue-500/20"
+                                  }`}
+                                >
+                                  <div
+                                    className={`font-semibold flex justify-between ${instance.isLowerPrice ? "text-rose-800" : "text-blue-800"}`}
+                                  >
+                                    <span>
+                                      Subsequent Contract #
+                                      {instance.subsequentContract.contractNo}
+                                    </span>
+                                    <span>
+                                      {instance.subsequentContract.invoiceCount}{" "}
+                                      invoices
+                                    </span>
+                                  </div>
+                                  <div className="flex justify-between text-muted-foreground">
+                                    <span>Contract Date:</span>
+                                    <span>
+                                      {instance.subsequentContract
+                                        .contractDate || "N/A"}
+                                    </span>
+                                  </div>
+                                  <div className="flex justify-between font-medium text-emerald-700">
+                                    <span>Start Date (1st inv):</span>
+                                    <span>
+                                      {instance.subsequentContract.startDate}
+                                    </span>
+                                  </div>
+                                  <div className="flex justify-between font-medium">
+                                    <span>Completion Date (last inv):</span>
+                                    <span>
+                                      {
+                                        instance.subsequentContract
+                                          .completionDate
+                                      }
+                                    </span>
+                                  </div>
+                                  <div className="flex justify-between text-muted-foreground">
+                                    <span>Contract duration:</span>
+                                    <span>
+                                      {getContractDurationDays(
+                                        instance.subsequentContract
+                                          .contractDate,
+                                        instance.subsequentContract
+                                          .completionDate,
+                                      )}
+                                    </span>
+                                  </div>
+                                  <div className="flex justify-between font-bold text-foreground pt-1.5 border-t">
+                                    <span>Unit Price (Basic Rate):</span>
+                                    <span
+                                      className={`font-mono ${instance.isLowerPrice ? "text-rose-700 font-extrabold" : "text-blue-900"}`}
+                                    >
+                                      ₹
+                                      {instance.subsequentContract.avgPrice.toLocaleString(
+                                        undefined,
+                                        { maximumFractionDigits: 0 },
+                                      )}{" "}
+                                      / MT
+                                    </span>
+                                  </div>
+                                  <div className="flex justify-between text-muted-foreground text-[11px]">
+                                    <span>Total Qty:</span>
+                                    <span className="font-mono">
+                                      {instance.subsequentContract.totalQty.toFixed(
+                                        0,
+                                      )}{" "}
+                                      MT
+                                    </span>
+                                  </div>
+                                  {isRecipient && (
+                                    <ConsigneesForContract
+                                      contractNo={
+                                        instance.subsequentContract.contractNo
+                                      }
+                                      recipientContractsMap={
+                                        recipientContractsMap
+                                      }
+                                      loading={loadingConsignees}
+                                    />
+                                  )}
+                                </div>
+                              </div>
+                              {/* Day-by-Day Invoicing Timeline */}
+                              <OverlapInstanceTimeline instance={instance} />
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {/* Bottom Pagination Controls */}
+                      {totalPages > 1 && (
+                        <div className="shrink-0 flex items-center justify-between pt-2 border-t px-1">
+                          <span className="text-xs text-muted-foreground">
+                            Page {currentPage} of {totalPages} (
+                            {sortedInstances.length} total instances)
+                          </span>
+                          <div className="flex items-center gap-2">
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              className="h-7 px-3 text-xs"
+                              disabled={currentPage <= 1}
+                              onClick={() =>
+                                setCurrentPage((p) => Math.max(1, p - 1))
+                              }
+                            >
+                              Previous
+                            </Button>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              className="h-7 px-3 text-xs"
+                              disabled={currentPage >= totalPages}
+                              onClick={() =>
+                                setCurrentPage((p) =>
+                                  Math.min(totalPages, p + 1),
+                                )
+                              }
+                            >
+                              Next
+                            </Button>
+                          </div>
+                        </div>
                       )}
                     </div>
                   )}
@@ -895,6 +1063,103 @@ function ConsigneesForContract({
           </div>
         ))}
       </div>
+    </div>
+  );
+}
+
+function OverlapInstanceTimeline({ instance }: { instance: OverlapInstance }) {
+  const prev = instance.prevContract;
+  const sub = instance.subsequentContract;
+
+  const minStartDateStr =
+    prev.startDate < sub.startDate ? prev.startDate : sub.startDate;
+  const maxEndDateStr =
+    prev.completionDate > sub.completionDate
+      ? prev.completionDate
+      : sub.completionDate;
+
+  const days = useMemo(() => {
+    if (!minStartDateStr || !maxEndDateStr) return [];
+    const list: string[] = [];
+    let curr = parseISO(minStartDateStr);
+    const end = parseISO(maxEndDateStr);
+    if (!isValid(curr) || !isValid(end) || curr > end) return [minStartDateStr];
+
+    while (curr <= end) {
+      list.push(format(curr, "yyyy-MM-dd"));
+      curr = addDays(curr, 1);
+    }
+    return list;
+  }, [minStartDateStr, maxEndDateStr]);
+
+  const { prevMap, subMap, maxQty } = useMemo(() => {
+    const pMap = new Map<string, number>();
+    const sMap = new Map<string, number>();
+    let max = 0;
+
+    if (prev.dailyInvoices) {
+      for (let i = 0; i < prev.dailyInvoices.length; i++) {
+        const d = prev.dailyInvoices[i];
+        if (d.date) {
+          const dateKey = d.date.split("T")[0];
+          const val = (pMap.get(dateKey) || 0) + d.qty;
+          pMap.set(dateKey, val);
+          if (val > max) max = val;
+        }
+      }
+    }
+
+    if (sub.dailyInvoices) {
+      for (let i = 0; i < sub.dailyInvoices.length; i++) {
+        const d = sub.dailyInvoices[i];
+        if (d.date) {
+          const dateKey = d.date.split("T")[0];
+          const val = (sMap.get(dateKey) || 0) + d.qty;
+          sMap.set(dateKey, val);
+          if (val > max) max = val;
+        }
+      }
+    }
+
+    return { prevMap: pMap, subMap: sMap, maxQty: max || 1 };
+  }, [prev.dailyInvoices, sub.dailyInvoices]);
+
+  const overlapStart = sub.startDate ? sub.startDate.split("T")[0] : "";
+  const overlapEnd = prev.completionDate
+    ? prev.completionDate.split("T")[0]
+    : "";
+
+  const subColorClass = instance.isLowerPrice ? "bg-rose-600" : "bg-blue-600";
+
+  return (
+    <div className="w-full h-12 bg-muted/20 dark:bg-muted/10 rounded border flex items-end gap-[1px] overflow-hidden p-1">
+      {days.map((day) => {
+        const isOverlapDay = day >= overlapStart && day <= overlapEnd;
+        const prevQty = prevMap.get(day) || 0;
+        const subQty = subMap.get(day) || 0;
+
+        const prevH = (prevQty / maxQty) * 100;
+        const subH = (subQty / maxQty) * 100;
+
+        return (
+          <div
+            key={day}
+            className={`flex-1 h-full flex items-end justify-center gap-[1px] ${
+              isOverlapDay ? "bg-amber-500/15" : ""
+            }`}
+            title={`${day}: Prev=${prevQty.toFixed(1)} MT, Sub=${subQty.toFixed(1)} MT`}
+          >
+            <div
+              className="w-1/2 bg-amber-500 rounded-t-[1px] min-w-[1px]"
+              style={{ height: `${prevH}%` }}
+            />
+            <div
+              className={`w-1/2 rounded-t-[1px] min-w-[1px] ${subColorClass}`}
+              style={{ height: `${subH}%` }}
+            />
+          </div>
+        );
+      })}
     </div>
   );
 }
