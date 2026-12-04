@@ -140,9 +140,8 @@ export const DataGrid = ({
     if (gridApi && consignee) {
       gridApi
         .setColumnFilterModel("consigneeName", {
-          type: "contains",
-          filter: consignee,
-          filterType: "text",
+          values: [consignee],
+          filterType: "set",
         })
         .then(() => {
           gridApi.onFilterChanged();
