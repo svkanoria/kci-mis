@@ -13,6 +13,7 @@ import {
   transformDateFormat,
   transformNumberStr,
 } from "../utils/transformers";
+import { getMissingCSVColumns } from "../utils/csv";
 import logger, { logStyles } from "../logger";
 import { DrizzleQueryError } from "drizzle-orm";
 import chalk from "chalk";
@@ -59,8 +60,16 @@ const cityMappings: [RegExp, string][] = [
 ];
 
 // Keep keys sorted alphabetically for ease
+// The following columns are in the DB schema but not present in the CSV:
+// 1. ewayBillNo
+// 2. tcsSaleAmount
+// At some point, we may decide to remove them from the DB schema, but for
+// now they have been retained in case they become relevant in the future.
 const columnMapping: Record<
-  Exclude<keyof typeof salesInvoicesRawTable.$inferSelect, "id">,
+  Exclude<
+    keyof typeof salesInvoicesRawTable.$inferSelect,
+    "id" | "ewayBillNo" | "tcsSaleAmount"
+  >,
   string
 > = {
   assessableValue: "Assessable Value",
@@ -82,7 +91,6 @@ const columnMapping: Record<
   distChannelDescription: "Dist. Chan Description",
   divDescription: "Div. Description",
   division: "Division",
-  ewayBillNo: "E-Way Bill Number",
   exchangeRate: "Exchange Rate",
   freightByCustRate: "Freight By Cust Rate",
   freightByCustValue: "Freight By Customer",
@@ -128,7 +136,6 @@ const columnMapping: Record<
   soQty: "Sales Order Quantity",
   taxableValue: "Taxable Value",
   tcsAmount: "TCS Amt.",
-  tcsSaleAmount: "TCS sale Amt.",
   transporterName: "Transporter Name",
   ugstAmount: "UGST Amount",
   ugstPct: "UGST %",
@@ -199,7 +206,6 @@ const columnTransformations: Partial<
     soQty: [transformNumberStr],
     taxableValue: [transformNumberStr],
     tcsAmount: [transformNumberStr],
-    tcsSaleAmount: [transformNumberStr],
     ugstAmount: [transformNumberStr],
   },
   {
@@ -342,10 +348,25 @@ function stringifyUploadError(error: any) {
 }
 
 export async function insertSalesInvoicesFromCSV(filePath: string) {
+  const missingColumns = await getMissingCSVColumns(
+    filePath,
+    Object.values(columnMapping),
+  );
+  if (missingColumns.length > 0) {
+    logger.error(
+      logStyles.error(
+        `Skipping '${filePath}': missing expected CSV column(s): ${missingColumns.join(", ")}`,
+      ),
+    );
+    return;
+  }
+
   const records: any[] = [];
 
   // Read and parse the CSV file
-  const parser = fs.createReadStream(filePath).pipe(parse({ columns: true }));
+  const parser = fs
+    .createReadStream(filePath)
+    .pipe(parse({ columns: true, bom: true }));
   for await (const record of parser) {
     records.push(mapKeys(record, (v, k) => k.trim()));
   }
