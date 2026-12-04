@@ -396,7 +396,20 @@ export function computeMilpClusters(
 ): Cluster[] {
   if (salesPoints.length === 0) return [];
 
-  const n = salesPoints.length;
+  // Merge points that share the same consigneeName and destination (city, region)
+  const mergedMap = new Map<string, ConsigneeSalesPoint>();
+  for (const p of salesPoints) {
+    const key = `${p.consigneeName}\0${p.city}\0${p.region}`;
+    const existing = mergedMap.get(key);
+    if (existing) {
+      existing.totalQty += p.totalQty;
+    } else {
+      mergedMap.set(key, { ...p });
+    }
+  }
+  const mergedPoints = Array.from(mergedMap.values());
+
+  const n = mergedPoints.length;
 
   // Step 1: Pre-calculate symmetric candidate neighborhoods within radiusKm
   const candidateNeighborhoods: number[][] = Array.from(
@@ -406,9 +419,9 @@ export function computeMilpClusters(
   const maxLatDiff = radiusKm / KM_PER_DEG_LAT + 1e-6;
 
   for (let i = 0; i < n; i++) {
-    const pi = salesPoints[i];
+    const pi = mergedPoints[i];
     for (let j = i + 1; j < n; j++) {
-      const pj = salesPoints[j];
+      const pj = mergedPoints[j];
       if (Math.abs(pi.lat - pj.lat) > maxLatDiff) continue;
       if (calculateDistance(pi.lat, pi.lng, pj.lat, pj.lng) <= radiusKm) {
         candidateNeighborhoods[i].push(j);
@@ -423,7 +436,7 @@ export function computeMilpClusters(
 
   // Potential volume if candidate j is chosen as a hub center
   const potentialVolumes: number[] = candidateNeighborhoods.map((neighbors) =>
-    neighbors.reduce((sum, idx) => sum + salesPoints[idx].totalQty, 0),
+    neighbors.reduce((sum, idx) => sum + mergedPoints[idx].totalQty, 0),
   );
 
   // Step 2: Decompose into independent connected components and solve each component
@@ -464,7 +477,7 @@ export function computeMilpClusters(
 
     const compHubs = solveComponent(
       components[cIdx],
-      salesPoints,
+      mergedPoints,
       candidateNeighborhoods,
       potentialVolumes,
       compDeadline,
@@ -522,7 +535,7 @@ export function computeMilpClusters(
   }
 
   for (let i = 0; i < n; i++) {
-    const p = salesPoints[i];
+    const p = mergedPoints[i];
     let closestHub = -1;
     let minDist = Infinity;
 
@@ -530,8 +543,8 @@ export function computeMilpClusters(
       const dist = calculateDistance(
         p.lat,
         p.lng,
-        salesPoints[h].lat,
-        salesPoints[h].lng,
+        mergedPoints[h].lat,
+        mergedPoints[h].lng,
       );
       if (dist <= radiusKm && dist < minDist) {
         minDist = dist;
@@ -551,7 +564,7 @@ export function computeMilpClusters(
   for (const [hubIdx, points] of finalClustersMap.entries()) {
     if (points.length === 0) continue;
 
-    const hubPoint = salesPoints[hubIdx];
+    const hubPoint = mergedPoints[hubIdx];
     const totalQty = points.reduce(
       (sum: number, p: ConsigneeSalesPoint) => sum + p.totalQty,
       0,
